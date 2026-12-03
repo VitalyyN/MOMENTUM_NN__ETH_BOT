@@ -1,0 +1,9 @@
+{
+  "Action": "KEEP",
+  "Month": "2026-12-01T00:00:00+00:00",
+  "AssessmentFrom": "2026-11-01T00:00:00+00:00",
+  "BundleSHA256": "0933ace844ae1f2b0532f5ebdf5cff845c1de1ecc836797f89aadc625e683468",
+  "IncumbentSHA256": "0933ace844ae1f2b0532f5ebdf5cff845c1de1ecc836797f89aadc625e683468",
+  "CandidateSHA256": "9e0e3b37dfeaeeaaa1f894f1bf548f7d1bae1c556040a0228b59e66017283fb1",
+  "ComparisonSHA256": "a5b60d0066e1a1d8086198a0356dd1c818f8a7ccd3c0bb5293f8761f84a76b99"
+}
