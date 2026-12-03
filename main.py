@@ -7,9 +7,15 @@ from importlib.util import find_spec
 from pathlib import Path
 import os
 from queue import Empty, Queue
+import sys
 import threading
 import time
 from urllib.parse import unquote, urlsplit
+
+# На Windows pandas может помешать загрузке нативных библиотек ONNX Runtime.
+# Проверка Telegram работает и в окружении без ONNX.
+if __name__ == "__main__" and not {"--check-telegram", "-h", "--help"}.intersection(sys.argv[1:]):
+    import onnxruntime
 
 from dotenv import load_dotenv
 import pandas as pd
@@ -27,8 +33,10 @@ from trader import D, make_clients
 START = "Start_bot"
 SAVE = "Stop_&_Save"
 CLOSE = "Stop_&_Close"
+CONTINUE = "Продолжить с этими моделями"
 COMMANDS = {
     START: START, "/start_bot": START, SAVE: SAVE, CLOSE: CLOSE, "/stop": SAVE,
+    CONTINUE: CONTINUE,
     "Status": "Status", "/status": "Status", "/start": "Status",
     "Balance": "Balance", "/balance": "Balance", "PnL": "PnL", "/pnl": "PnL",
 }
@@ -97,6 +105,7 @@ class Telegram:
         self.keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True)
         self.keyboard.row(START, SAVE, CLOSE)
         self.keyboard.row("Status", "Balance", "PnL")
+        self.keyboard.row(CONTINUE)
         self.bot.register_message_handler(self.on_message, content_types=["text"])
 
     def on_message(self, message):
@@ -133,6 +142,8 @@ class Telegram:
 def handle(command, bot, notify):
     if command == START:
         bot.start(now())
+    elif command == CONTINUE:
+        bot.start(now(), continue_expired=True)
     elif command == SAVE:
         bot.pause()
         notify("Торговля на паузе. Открытая позиция остаётся под биржевым SL.")
@@ -154,6 +165,29 @@ def handle(command, bot, notify):
                f"Чистый реализованный PnL {cash - fee + received - paid:.2f} USDT")
 
 
+def watch_models(store, notify, log):
+    from model_delivery import sync_models
+    from models import MODEL_ERRORS
+
+    last_error = None
+    while True:
+        try:
+            policy = sync_models(cfg.ROOT, store)
+            if policy:
+                month = policy["Month"][:7]
+                message = (f"Загружен проверенный комплект на {month}." if policy["Action"] == "REPLACE"
+                           else f"На {month} подтверждено продолжение с прежним комплектом.")
+                log.info(message)
+                notify(message)
+            last_error = None
+        except MODEL_ERRORS as error:
+            reason = str(error)
+            if reason != last_error:
+                log.warning(f"Обновление моделей | {reason}")
+                last_error = reason
+        time.sleep(300)
+
+
 def run(mode, telegram, log, sanitize):
     from models import Models
 
@@ -168,7 +202,8 @@ def run(mode, telegram, log, sanitize):
         while True:
             telegram.commands.get()
             telegram.notify(message)
-    models = Models(cfg.MODEL_DIR)
+    store = cfg.ROOT / "state" / "model_releases"
+    models = Models(cfg.MODEL_DIR, store)
     history = SpotHistory(public, cfg.ROOT / "cache" / "ethusdt_spot_hours.csv")
     bot = TradingBot(trader, journal, models, history, telegram.notify, log)
     announced = False
@@ -178,6 +213,7 @@ def run(mode, telegram, log, sanitize):
     if journal.get("finance_since") is None:
         initial = now().isoformat()
         journal.update(finance_since=initial, finance_through=initial)
+    threading.Thread(target=watch_models, args=(store, telegram.notify, log), daemon=True).start()
     try:
         while True:
             try:
@@ -229,7 +265,7 @@ def preview(mode, day):
     public = HTTP(testnet=False, demo=False, timeout=8)
     if day > pd.Timestamp.now(tz="UTC").floor("D") or day != day.floor("D"):
         raise ValueError("Нужна прошедшая или текущая UTC-дата решения")
-    models = Models(cfg.MODEL_DIR)
+    models = Models(cfg.MODEL_DIR, cfg.ROOT / "state" / "model_releases")
     history = SpotHistory(public, cfg.ROOT / "cache" / "ethusdt_spot_hours.csv")
     result = models.for_day(day).decide(history.window(day))
     print(f"[{mode}] {day.date()} UTC | {result}")
@@ -278,10 +314,11 @@ def main():
 
     try:
         if args.check_models:
-            from models import ModelBundle
+            from models import Models
 
-            raw = (cfg.MODEL_DIR / "manifest.json").read_bytes()
-            bundle = ModelBundle(cfg.MODEL_DIR, raw)
+            bundle = Models(cfg.MODEL_DIR, cfg.ROOT / "state" / "model_releases").latest(
+                pd.Timestamp(now()).floor("D")
+            )
             print(f"Проверены пять ONNX. Период {bundle.start} — {bundle.end} UTC.")
         elif args.check_telegram:
             bot = telegram_client(log).get_me()

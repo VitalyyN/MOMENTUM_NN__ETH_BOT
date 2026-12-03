@@ -7,6 +7,9 @@ from pathlib import Path
 import shutil
 from uuid import uuid4
 
+# ONNX Runtime должен загрузиться до pandas в Windows.
+from models import ModelBundle, asset_digest
+
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
@@ -14,7 +17,6 @@ import pandas as pd
 import torch
 
 from market import HISTORY_DAYS, SEEDS, feature_window, read_hours
-from models import ModelBundle, asset_digest
 from settings import ROOT
 
 

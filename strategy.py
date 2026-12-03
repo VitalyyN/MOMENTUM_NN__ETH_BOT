@@ -119,6 +119,13 @@ class TradingBot:
         result = self.trader.place(op)
         self.log.info(f"Bybit принял {op['id']} | запись заявки {result['result'].get('orderId')}")
 
+    def model_for_day(self, day):
+        approval = self.journal.get("expired_model")
+        bundle = self.models.for_day(day, allow_expired=approval)
+        if approval and approval != bundle.identity:
+            self.journal.update(expired_model=None)
+        return bundle
+
     def daily_decision(self, now, position):
         day = pd.Timestamp(now).floor("D")
         key = day.date().isoformat()
@@ -126,7 +133,7 @@ class TradingBot:
             return
         if now.hour >= 1:
             return
-        result = self.models.for_day(day).decide(self.history.window(day))
+        result = self.model_for_day(day).decide(self.history.window(day))
         side = result["side"]
         blocked = self.journal.get("blocked", 0)
         if not side or side != blocked:
@@ -137,6 +144,8 @@ class TradingBot:
         if finished_at >= day + pd.Timedelta(hours=1):
             raise RuntimeError("Получен прогноз после завершения торгового окна")
         result.update(target_eth=str(target), previous_eth=str(position.qty), at=finished_at.isoformat())
+        if "valid_until" in result:
+            result["using_expired_models"] = day >= pd.Timestamp(result["valid_until"])
         self.journal.decision(key, result, blocked=blocked, target=str(target))
         self.log.info(f"Решение {key} | {result}")
         self.notify(f"{key} UTC | MOMENTUM60 {result['direction']:+d} | "
@@ -173,10 +182,18 @@ class TradingBot:
             return
         self.submit(position, target, now)
 
-    def start(self, now):
+    def start(self, now, continue_expired=False):
         self.reconcile(now)
         if self.journal.get("close_requested"):
             raise RuntimeError("Сначала необходимо подтвердить запрошенное закрытие")
+        if continue_expired:
+            day = pd.Timestamp(now).floor("D")
+            bundle = self.models.latest(day)
+            if day < bundle.end:
+                raise ValueError("Комплект ещё действует. Для запуска нажмите Start_bot.")
+            self.journal.update(expired_model=bundle.identity)
+            self.log.info(f"Владелец разрешил просроченный комплект {bundle.identity}, срок {bundle.end}")
+            self.notify(f"Продолжение подтверждено для комплекта, действовавшего до {bundle.end.isoformat()}.")
         if self.enabled:
             return
         self.enabled_since = now
@@ -201,12 +218,20 @@ class TradingBot:
         self.journal.record_finance(entries, now.isoformat())
 
     def status(self, now):
+        from models import ExpiredModels
+
         pos = self.trader.position()
         decision = self.journal.get("last_decision") or {}
         pending = self.journal.get("pending")
         valid_until = decision.get("valid_until", "—")
         try:
-            valid_until = self.models.for_day(pd.Timestamp(now).floor("D")).end.isoformat()
+            day = pd.Timestamp(now).floor("D")
+            bundle = self.model_for_day(day)
+            valid_until = bundle.end.isoformat()
+            if bundle.end <= day:
+                valid_until += " (продолжение разрешено)"
+        except ExpiredModels as error:
+            valid_until = f"{error.bundle.end.isoformat()} (истёк, доступно «Продолжить с этими моделями»)"
         except ValueError:
             valid_until = f"{valid_until} (актуальный комплект недоступен)"
         return (

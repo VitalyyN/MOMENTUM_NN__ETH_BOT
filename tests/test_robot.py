@@ -15,7 +15,7 @@ import pandas as pd
 from pybit.unified_trading import HTTP
 
 from journal import Journal
-from main import Telegram, instance
+from main import CONTINUE, Telegram, instance
 from market import OHLC, feature_window
 from models import Models
 from settings import MODEL_DIR, ROOT
@@ -206,6 +206,24 @@ class ExecutionTests(unittest.TestCase):
         self.assertFalse(self.exchange.pos.qty)
         self.assertFalse(self.bot.journal.get("close_requested"))
 
+    def test_expired_approval_survives_restart_and_is_cleared_by_new_bundle(self):
+        self.now = datetime(2026, 12, 1, 2, tzinfo=timezone.utc)
+        bundle = self.models.for_day.return_value
+        bundle.identity = "previous"
+        bundle.end = pd.Timestamp("2026-12-01", tz="UTC")
+        self.models.latest.return_value = bundle
+        self.bot.start(self.now, continue_expired=True)
+        self.assertEqual(self.bot.journal.get("expired_model"), "previous")
+        self.bot.journal.close()
+        self.bot = self.restart()
+        self.assertFalse(self.bot.enabled)
+        self.bot.start(self.now)
+        self.bot.model_for_day(pd.Timestamp(self.now).floor("D"))
+        self.models.for_day.assert_called_with(pd.Timestamp(self.now).floor("D"), allow_expired="previous")
+        bundle.identity = "fresh"
+        self.bot.model_for_day(pd.Timestamp(self.now).floor("D"))
+        self.assertIsNone(self.bot.journal.get("expired_model"))
+
     def test_stale_ack_blocks_retry(self):
         self.exchange.lost = True
         self.bot.start(self.now)
@@ -313,14 +331,14 @@ class IntegrationTests(unittest.TestCase):
         shutil.copytree(MODEL_DIR, folder)
         try:
             loader = Models(folder)
-            day = pd.Timestamp("2026-11-19", tz="UTC")
-            first = loader.for_day(day)
             manifest = json.loads((folder / "manifest.json").read_bytes())
+            day = pd.Timestamp(manifest["ModelAsOf"])
+            first = loader.for_day(day)
             manifest["SHA256"]["11.onnx"] = "wrong"
             (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             self.assertIs(loader.for_day(day), first)
             with self.assertRaises(ValueError):
-                loader.for_day(pd.Timestamp("2026-12-01", tz="UTC"))
+                loader.for_day(first.end)
         finally:
             shutil.rmtree(folder)
 
@@ -348,6 +366,10 @@ class IntegrationTests(unittest.TestCase):
         msg.from_user.id = 11
         tg.on_message(msg)
         tg.commands.put.assert_called_once_with("Start_bot")
+        tg.commands.reset_mock()
+        msg.text = CONTINUE
+        tg.on_message(msg)
+        tg.commands.put.assert_called_once_with(CONTINUE)
 
 
 if __name__ == "__main__":
